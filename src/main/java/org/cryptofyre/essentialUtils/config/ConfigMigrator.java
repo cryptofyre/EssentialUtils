@@ -29,7 +29,7 @@ public class ConfigMigrator {
     /**
      * Current config version. Increment this when adding new migrations.
      */
-    private static final int CURRENT_VERSION = 1;
+    private static final int CURRENT_VERSION = 2;
 
     private final JavaPlugin plugin;
 

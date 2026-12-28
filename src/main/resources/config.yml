@@ -2,7 +2,7 @@
 # Folia-compatible survival utilities plugin
 
 # Config version - DO NOT EDIT (used for automatic migration)
-config-version: 1
+config-version: 2
 
 modules:
   treeFeller:
@@ -28,6 +28,17 @@ modules:
     validationInterval: 300 # Seconds between chunk validation checks
     claimOnFarm: true       # Auto-claim chunks when using AutoFarm while sneaking
     # claims: (auto-populated, don't edit)
+
+  radio:
+    enabled: false
+    bindHost: "127.0.0.1"
+    port: 24455
+    authToken: ""
+    sourceLineName: "cider-radio"
+    displayName: "Cider Radio"
+    defaultVolume: 0.6
+    stereo: true
+    announceTrackInActionBar: true
 
 actionbar:
   treeFeller:

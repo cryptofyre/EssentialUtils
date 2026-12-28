@@ -16,12 +16,18 @@ repositories {
         name = 'papermc-repo'
         url = 'https://repo.papermc.io/repository/maven-public/'
     }
+    maven {
+        name = 'plasmoverse-releases'
+        url = 'https://repo.plasmoverse.com/releases'
+    }
 }
 
 dependencies {
     compileOnly 'io.papermc.paper:paper-api:26.4.1.build.+'
+    compileOnly 'su.plo.voice.api:server:2.2.2'
 
     testImplementation 'io.papermc.paper:paper-api:26.4.1.build.+'
+    testImplementation 'su.plo.voice.api:server:2.2.2'
     testImplementation platform('org.junit:junit-bom:5.12.2')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'

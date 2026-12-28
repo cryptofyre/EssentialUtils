@@ -8,6 +8,13 @@ api-version: '26.1'
 folia-supported: true
 load: POSTWORLD
 
+dependencies:
+  server:
+    PlasmoVoice:
+      load: BEFORE
+      required: false
+      join-classpath: true
+
 permissions:
   essentialutils.admin:
     description: Allows access to EssentialUtils admin commands
@@ -29,4 +36,10 @@ permissions:
     default: true
   essentialutils.chunkloader.bypass:
     description: Bypass chunk loader limits
+    default: op
+  essentialutils.radio:
+    description: Allows listening to and toggling Cider Radio
+    default: true
+  essentialutils.radio.admin:
+    description: Allows managing Cider Radio broadcast settings
     default: op

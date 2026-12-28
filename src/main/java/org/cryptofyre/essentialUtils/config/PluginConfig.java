@@ -81,6 +81,36 @@ public class PluginConfig {
         return c.getBoolean("modules.chunkLoader.claimOnFarm", true);
     }
 
+    // Radio (PlasmoVoice bridge)
+    public boolean radioEnabled() {
+        return c.getBoolean("modules.radio.enabled", false);
+    }
+    public String radioBindHost() {
+        return c.getString("modules.radio.bindHost", "127.0.0.1");
+    }
+    public int radioPort() {
+        int port = c.getInt("modules.radio.port", 24455);
+        return (port < 1 || port > 65535) ? 24455 : port;
+    }
+    public String radioAuthToken() {
+        return c.getString("modules.radio.authToken", "");
+    }
+    public String radioSourceLineName() {
+        return c.getString("modules.radio.sourceLineName", "cider-radio");
+    }
+    public String radioDisplayName() {
+        return c.getString("modules.radio.displayName", "Cider Radio");
+    }
+    public double radioDefaultVolume() {
+        return Math.max(0.0, Math.min(1.0, c.getDouble("modules.radio.defaultVolume", 0.6)));
+    }
+    public boolean radioStereo() {
+        return c.getBoolean("modules.radio.stereo", true);
+    }
+    public boolean radioAnnounceInActionBar() {
+        return c.getBoolean("modules.radio.announceTrackInActionBar", true);
+    }
+
     // ==================== ACTIONBAR ====================
 
     // Tree Feller ActionBar

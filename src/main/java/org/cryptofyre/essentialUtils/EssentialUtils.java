@@ -8,6 +8,7 @@ import org.cryptofyre.essentialUtils.features.chunkloader.ChunkLoaderFeature;
 import org.cryptofyre.essentialUtils.indicator.ActionBarService;
 import org.cryptofyre.essentialUtils.indicator.TabMenuService;
 import org.cryptofyre.essentialUtils.listener.ActivationListener;
+import org.cryptofyre.essentialUtils.radio.RadioFeature;
 import org.cryptofyre.essentialUtils.state.StateManager;
 import org.cryptofyre.essentialUtils.updater.UpdateChecker;
 import org.cryptofyre.essentialUtils.work.WorkService;
@@ -30,6 +31,7 @@ public final class EssentialUtils extends JavaPlugin {
     private ActionBarService actionBar;
     private ChunkLoaderFeature chunkLoader;
     private TabMenuService tabMenu;
+    private RadioFeature radio;
     private volatile UpdateChecker updateChecker;
 
     @Override
@@ -56,6 +58,10 @@ public final class EssentialUtils extends JavaPlugin {
 
         new AdminCommands(this).register();
 
+        radio = new RadioFeature(this);
+        radio.registerCommands();
+        radio.start();
+
         initUpdateChecker();
         updateChecker.runStartupCheck();
 
@@ -65,10 +71,12 @@ public final class EssentialUtils extends JavaPlugin {
         getLogger().info("  Auto Farm: " + (cfg.autoFarmEnabled() ? "Enabled" : "Disabled"));
         getLogger().info("  Chunk Loader: " + (cfg.chunkLoaderEnabled() ? "Enabled" : "Disabled"));
         getLogger().info("  Tab Menu: " + (cfg.tabMenuEnabled() ? "Enabled" : "Disabled"));
+        getLogger().info("  Radio: " + (cfg.radioEnabled() ? "Enabled" : "Disabled"));
     }
 
     @Override
     public void onDisable() {
+        if (radio != null) radio.shutdown();
         if (work != null) work.shutdown();
         if (actionBar != null) actionBar.shutdown();
         if (chunkLoader != null) chunkLoader.shutdown();
@@ -92,6 +100,7 @@ public final class EssentialUtils extends JavaPlugin {
         loadPluginConfig();
         if (chunkLoader != null) chunkLoader.reload();
         if (tabMenu != null) tabMenu.reload();
+        if (radio != null) radio.reload();
         initUpdateChecker();
     }
 
@@ -137,6 +146,10 @@ public final class EssentialUtils extends JavaPlugin {
 
     public TabMenuService tabMenu() {
         return tabMenu;
+    }
+
+    public RadioFeature radio() {
+        return radio;
     }
 
     public UpdateChecker updateChecker() {
