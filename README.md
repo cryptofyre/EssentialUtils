@@ -1,12 +1,12 @@
 # Essential Utils
 
-![Java](https://img.shields.io/badge/Java-21-orange)
-![Gradle](https://img.shields.io/badge/Gradle-Build-brightgreen)
-![PaperMC](https://img.shields.io/badge/PaperMC-1.21.8+-blue)
-![Folia](https://img.shields.io/badge/Folia-Supported-success)
+![Java](https://img.shields.io/badge/Java-25-orange)
+![Gradle](https://img.shields.io/badge/Gradle-9.9+-brightgreen)
+![PaperMC](https://img.shields.io/badge/PaperMC-26.4.1-blue)
+![Folia](https://img.shields.io/badge/Folia-26.3-success)
 
-> A **Folia-optimized survival utilities plugin** for Paper/Folia 1.21.8+.  
-> Provides intuitive tree felling, vein mining, auto-farming, chunk loading, and a customizable tab menu with actionbar feedback.
+> A **Folia-optimized survival utilities plugin** for Paper 26.1+ (26.4.1) and Folia 26.1.2+ (26.3).
+> Provides intuitive tree felling, vein mining, auto-farming, chunk loading, and a customizable tab menu with Adventure/MiniMessage actionbar feedback.
 
 ---
 
@@ -16,51 +16,48 @@
 
 Break entire trees with a single swing! Activated by **crouching while using an axe**.
 
-- Breaks all connected logs AND natural leaves
-- Calculates proper **sapling and apple drops** based on vanilla mechanics
+- Breaks all connected logs AND natural leaves (including tall trees)
+- Calculates proper **sapling, apple, and stick drops** based on vanilla mechanics
 - **Auto-replants saplings** at the stump with a green sparkle effect
-- Shows active indicator in actionbar while crouching with axe
-- Displays summary of harvested items when complete
+- Shows active indicator in actionbar while crouching with an axe (and updates on hotbar swap)
+- Displays configurable summary of harvested items when complete
 
 ### Vein Miner
 
 Mine connected ore veins effortlessly. **Always active** when using a pickaxe.
 
 - Mines all connected ores including **diagonal blocks** (3x3x3 search)
-- Full **Fortune enchantment** support with vanilla drop rates
+- Full **Fortune enchantment** support with accurate vanilla drop rates (`ore_drops` for coal/diamond/emerald/quartz/iron/gold/lapis/copper/nether gold, `uniform_bonus_count` for redstone)
 - **Silk Touch** support - drops ore blocks directly
-- Respects tool tier requirements (won't mine diamond with stone pick)
+- Respects tool tier requirements via Paper's `isPreferredTool` API (supports Copper pickaxes and future tiers)
+- Protects tools from shattering on the last durability point using Paper's Data Component API
 - **XP drops** at the original ore location
-- Beautiful actionbar summary: `⛏ x14 Coal Ore | 43 Coal (x3 Fortune) | 14 XP`
 
 ### Auto Farm
 
 Harvest crops in an area with your hoe. **Always active** when using a hoe on mature crops.
 
-- Harvests all mature crops in a configurable radius
+- Harvests all mature crops in a configurable radius (safe across chunk/region boundaries)
 - **Auto-replants** seeds automatically
-- Supports wheat, carrots, potatoes, beetroots, nether wart, and more
-- No spam notifications - works silently in the background
+- Harvests **sweet berry bushes** properly (drops berries and resets to age 1 without destroying the bush)
+- Supports wheat, carrots, potatoes, beetroots, nether wart, cocoa, melons, pumpkins, and sweet berry bushes
 
 ### Chunk Loader
 
-Keep your farm chunks loaded even when offline. Activated by **crouching + breaking a crop**.
+Keep your farm chunks loaded even when offline. Activated by **crouching + breaking a crop** or via `/chunk claim`.
 
-- Claims chunks to keep them loaded 24/7
-- Configurable per-player chunk limit (default: 9 chunks / 3x3 area)
-- Integrates with Auto Farm for seamless claiming
-- Persists across server restarts
+- Claims chunks to keep them loaded using Folia-safe `RegionScheduler` chunk tickets
+- Configurable per-player chunk limit (default: 9 chunks / 3x3 area), bypassable via `essentialutils.chunkloader.bypass`
+- Persists claims in `plugins/EssentialUtils/chunks.yml` using async atomic writes (auto-migrates legacy `config.yml` claims)
 - Periodic validation ensures chunks stay loaded
 
 ### Tab Menu
 
-Beautiful animated player list with server stats.
+Animated player list header and footer with server stats.
 
-- Rainbow gradient animated server logo
-- Real-time stats: TPS, ping, memory, players
-- Chunk claim counter for each player
-- Fully configurable header/footer
-- Compact and expanded display modes
+- Rainbow gradient animated server logo (precomputed once per frame)
+- Real-time stats: players, ping, TPS (automatically omitted on Folia), memory, and claimed chunks
+- Fully configurable header/footer with compact and expanded display modes
 
 ---
 
@@ -68,25 +65,39 @@ Beautiful animated player list with server stats.
 
 | Feature | Activation | Indicator |
 |---------|------------|-----------|
-| **Tree Feller** | Crouch + break log with axe | Shows `⚒ Tree Feller Active` while crouching |
+| **Tree Feller** | Crouch + break log with axe | Shows active message while crouching with axe |
 | **Vein Miner** | Break ore with pickaxe | Summary shown after mining completes |
 | **Auto Farm** | Break mature crop with hoe | No indicator (silent) |
-| **Chunk Loader** | Crouch + break crop with hoe | Shows `📦 Chunk claimed!` on claim |
+| **Chunk Loader** | Crouch + break crop with hoe (or `/chunk claim`) | Shows claim confirmation on claim |
 
 ---
 
 ## Commands
 
+### Admin Commands (`/eutils`, `/eu`, `/essentialutils`)
+
 ```bash
-/eutils status              # View all module states
-/eutils enable <module>     # Enable a module
-/eutils disable <module>    # Disable a module  
-/eutils reload              # Reload configuration
+/eutils status                               # View all module states
+/eutils enable <module>                      # Enable a module (live)
+/eutils disable <module>                     # Disable a module (live)
+/eutils reload                               # Reload configuration and services
+/eutils chunks list [player]                 # List all or a player's claimed chunks
+/eutils chunks unclaim <world> <x> <z>       # Force unclaim a chunk
+/eutils chunks stats                         # View chunk loader statistics
+/eutils update                               # Check for updates
+/eutils update download                      # Download the latest verified release JAR
 ```
 
 **Modules:** `treefeller`, `veinminer`, `autofarm`, `chunkloader`, `tabmenu`
 
-**Aliases:** `/eu`, `/essentialutils`
+### Player Commands (`/chunk`, `/chunks`, `/farmchunk`)
+
+```bash
+/chunk claim                                 # Claim current chunk
+/chunk unclaim                               # Unclaim current chunk
+/chunk list                                  # List your claimed chunks
+/chunk info                                  # View info for the current chunk
+```
 
 ---
 
@@ -95,7 +106,7 @@ Beautiful animated player list with server stats.
 | Permission | Description | Default |
 |------------|-------------|---------|
 | `essentialutils.admin` | Access to admin commands | OP |
-| `essentialutils.use` | Use all features | true |
+| `essentialutils.use` | Use all EssentialUtils features | true |
 | `essentialutils.treefeller` | Use Tree Feller | true |
 | `essentialutils.veinminer` | Use Vein Miner | true |
 | `essentialutils.autofarm` | Use Auto Farm | true |
@@ -106,96 +117,22 @@ Beautiful animated player list with server stats.
 
 ## Configuration
 
-```yaml
-# Config version - DO NOT EDIT (used for automatic migration)
-config-version: 1
+Actionbar messages support both **MiniMessage** tags (e.g. `<green>Tree Feller Active`) and legacy `&` color codes (including hex).
 
-modules:
-  treeFeller:
-    enabled: true
-    maxBlocks: 200          # Max logs + leaves per tree
-    replantSaplings: true   # Auto-replant at stump
-    particleEffects: true   # Green sparkle on replant
-  
-  veinMiner:
-    enabled: true
-    maxOres: 64             # Max ores per vein
-    fortuneEnabled: true    # Apply fortune multipliers
-    silkTouchDropsOre: true # Silk touch drops ore blocks
-  
-  autoFarm:
-    enabled: true
-    radius: 4               # Harvest radius
-    autoReplant: true       # Replant seeds
-  
-  chunkLoader:
-    enabled: true
-    maxChunksPerPlayer: 9   # Max chunks each player can claim (3x3 area)
-    validationInterval: 300 # Seconds between chunk validation checks
-    claimOnFarm: true       # Auto-claim chunks when using AutoFarm while sneaking
+Chunk claims are stored separately in `plugins/EssentialUtils/chunks.yml` so `config.yml` stays clean. Legacy `chunkloader.claims` entries in `config.yml` are migrated automatically on startup.
 
-actionbar:
-  treeFeller:
-    showActiveIndicator: true
-    activeMessage: "&a⚒ Tree Feller Active"
-    showSummary: true
-    summaryFormat: "&a🌳 &f{logs} logs &7| &f{saplings} saplings &7| &f{apples} apples"
-  
-  veinMiner:
-    showSummary: true
-    summaryDuration: 40     # Ticks (2 seconds)
-    summaryFormat: "&b⛏ &ex{count} {ore} &7| &f{drops} &7({mult}) &7| &a{xp} XP"
-  
-  chunkLoader:
-    showClaimMessage: true
-    claimMessage: "&a📦 Chunk claimed! &7({current}/{max})"
-    unclaimMessage: "&e📦 Chunk unclaimed."
-
-tabMenu:
-  enabled: true
-  updateInterval: 4           # Ticks between updates
-  header:
-    logoText: "Server Name"   # Your server/network name (animated gradient)
-    serverIp: "your.server.ip"
-    tagline: ""               # Optional tagline below logo
-    showDecorations: true     # Show decorative lines and icons
-    decorationStyle: "═"      # Character for decorative lines
-    decorationLength: 10      # Length of decorative lines
-  footer:
-    showPlayers: true         # Show online/max players
-    showPing: true            # Show player's ping
-    showTps: true             # Show server TPS
-    showMemory: false         # Show memory usage
-    showChunkInfo: true       # Show player's claimed chunks
-    tagline: ""               # Optional footer tagline
-    compactMode: true         # Combine stats on fewer lines
-
-performance:
-  blocksPerTick: 32         # Max blocks per tick per player
-  requireChunkLoaded: true
-
-updater:
-  enabled: true               # Enable update checking
-  checkOnStartup: true        # Check for updates when server starts
-  notifyAdmins: true          # Notify ops when they join if update available
-  autoDownload: false         # Auto-download updates (requires restart)
-  downloadPath: "update"      # Folder inside plugins/ to download updates to
-  github:
-    owner: "cryptofyre"
-    repo: "EssentialUtils"
-```
+See [`src/main/resources/config.yml`](src/main/resources/config.yml) for all configuration options and defaults.
 
 ---
 
 ## Auto-Updater
 
-The plugin automatically checks for updates via GitHub Releases:
+The plugin checks for updates via GitHub Releases using Java's `HttpClient`:
 
-- Checks for updates on server startup
-- Notifies admins when they join if an update is available
-- Clickable download link in chat
-- Optional auto-download to `plugins/update/` folder
-- Configure in `config.yml` under `updater:`
+- Checks for updates on server startup (on Paper/Folia's `AsyncScheduler`)
+- Notifies admins on join via their entity scheduler with a clickable link
+- Validates GitHub repository identifiers, version strings, HTTPS GitHub download URLs, download path containment, and max artifact size (50 MB)
+- Writes downloads atomically to `plugins/update/`
 
 ---
 
@@ -203,12 +140,12 @@ The plugin automatically checks for updates via GitHub Releases:
 
 ```
 src/main/java/org/cryptofyre/essentialUtils/
-├── EssentialUtils.java           # Main plugin class
+├── EssentialUtils.java           # Main plugin class & live reload coordination
 ├── config/
-│   ├── PluginConfig.java         # Configuration wrapper
-│   └── ConfigMigrator.java       # Config version migration
+│   ├── PluginConfig.java         # Bounds-checked configuration wrapper
+│   └── ConfigMigrator.java       # Config version migration & smart merge
 ├── command/
-│   └── AdminCommands.java        # Admin commands handler
+│   └── AdminCommands.java        # Brigadier commands with Adventure Components
 ├── features/
 │   ├── Feature.java              # Feature interface
 │   ├── tree/TreeAssistFeature.java
@@ -216,67 +153,59 @@ src/main/java/org/cryptofyre/essentialUtils/
 │   ├── farm/AutoFarmFeature.java
 │   └── chunkloader/ChunkLoaderFeature.java
 ├── indicator/
-│   ├── ActionBarService.java     # Timed actionbar messages
-│   ├── ActionBarIndicator.java   # Indicator interface
-│   ├── BossBarIndicator.java     # Boss bar display
-│   ├── IndicatorService.java     # Indicator management
-│   └── TabMenuService.java       # Animated tab menu
+│   ├── ActionBarService.java     # Timed/persistent Adventure actionbars
+│   └── TabMenuService.java       # Animated tab menu (shared frame rendering)
 ├── listener/
-│   └── ActivationListener.java   # Event handling
+│   └── ActivationListener.java   # Event & permission handling
 ├── state/
 │   ├── PlayerState.java          # Player state enum
-│   └── StateManager.java         # State tracking
+│   └── StateManager.java         # Thread-safe session tracking
 ├── updater/
-│   └── UpdateChecker.java        # GitHub release checker
+│   └── UpdateChecker.java        # Hardened GitHub release checker
 ├── util/
-│   ├── BlockUtil.java            # Block neighbor utilities
-│   ├── FortuneUtil.java          # Fortune/Silk Touch calculations
-│   ├── HarvestUtil.java          # Tool tier utilities
-│   ├── LeafDropUtil.java         # Sapling/apple drop rates
-│   ├── Materials.java            # Material pattern matching
-│   ├── Ores.java                 # Ore variant expansion
-│   └── Protection.java           # Protection checks
+│   ├── BlockUtil.java            # Coordinate packing & region safety checks
+│   ├── FortuneUtil.java          # Vanilla Fortune/XP calculations
+│   ├── HarvestUtil.java          # Tool tier & isPreferredTool checks
+│   ├── LeafDropUtil.java         # Sapling/apple/stick drop rates
+│   ├── Materials.java            # Tag-backed log/leaf/tool checks
+│   ├── Protection.java           # GameMode & world border checks
+│   └── TextUtil.java             # Adventure / MiniMessage / legacy parser
 └── work/
-    ├── WorkService.java          # Folia-safe work processing
-    ├── WorkQueue.java            # Per-player work queue
+    ├── WorkService.java          # Folia-safe work processing & durability
+    ├── WorkQueue.java            # Thread-safe per-player work queue
     ├── WorkItem.java             # Work unit definition
     └── VeinMineResult.java       # Mining session tracking
 ```
 
 ---
 
-## Installation
-
-1. Download `EssentialUtils-x.x.x.jar` from [releases](https://github.com/cryptofyre/EssentialUtils/releases)
-2. Drop into your `plugins/` folder
-3. Run with **Paper 1.21.8+** or **Folia**
-4. Config is generated on first run at `plugins/EssentialUtils/config.yml`
-
----
-
-## Build
+## Build & Test
 
 Requires:
-- JDK **21**
-- Gradle (wrapper included)
+- JDK **25** (automatically provisioned via Gradle toolchain if not installed)
+- Gradle **9.9+** (wrapper included)
 
 ```bash
-./gradlew build
+./gradlew clean build
 ```
 
-Output: `build/libs/essential-utils-<version>.jar`
+Run a local test server:
+
+```bash
+./gradlew runServer   # Paper 26.4.1
+./gradlew runFolia    # Folia 26.3
+```
 
 ---
 
 ## Folia Compatibility
 
-This plugin is fully compatible with Folia's regionized multithreading:
-
-- Uses `player.getScheduler()` for per-player task scheduling
-- All block operations happen on the correct region thread
-- Thread-safe state management with ConcurrentHashMap
-- No global schedulers or async block modifications
-- Chunk loader uses plugin chunk tickets (Folia-safe)
+- Uses `player.getScheduler()` for per-player work, notifications, and actionbars
+- Uses `Bukkit.getRegionScheduler()` for plugin chunk tickets, cross-region XP/drops, and validation
+- Uses `Bukkit.getAsyncScheduler()` for HTTP update checks and atomic `chunks.yml` writes
+- Guards all BFS/radius scans with `BlockUtil.isAccessible()` (`isChunkLoaded` + `isOwnedByCurrentRegion`)
+- Thread-safe state with `ConcurrentHashMap`, `ConcurrentLinkedDeque`, and `ThreadLocalRandom`
+- Detects unsupported `Bukkit.getTPS()` once on startup without throwing per-tick exceptions
 
 ---
 

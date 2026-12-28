@@ -1,33 +1,58 @@
 package org.cryptofyre.essentialUtils.updater;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
-import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.cryptofyre.essentialUtils.util.TextUtil;
 
-import java.io.*;
-import java.net.HttpURLConnection;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.logging.Level;
+import java.util.regex.Pattern;
 
 /**
- * Checks for plugin updates via GitHub Releases API.
- * Supports notification and optional auto-download.
+ * Checks for plugin updates via GitHub Releases API using Java's modern HttpClient.
+ * Includes strict input/URL/path validation, download size limits, atomic writes,
+ * and Folia-safe async execution.
  */
 public class UpdateChecker {
-    
+
     private static final String GITHUB_API_URL = "https://api.github.com/repos/%s/%s/releases/latest";
     private static final String USER_AGENT = "EssentialUtils-UpdateChecker";
-    
+    private static final long MAX_DOWNLOAD_BYTES = 50L * 1024L * 1024L; // 50 MB
+
+    private static final Pattern SAFE_IDENTIFIER = Pattern.compile("^[a-zA-Z0-9._-]+$");
+    private static final Pattern SAFE_VERSION = Pattern.compile("^[a-zA-Z0-9._-]+$");
+    private static final Set<String> ALLOWED_DOWNLOAD_HOSTS = Set.of(
+        "github.com",
+        "objects.githubusercontent.com"
+    );
+
+    private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
+        .connectTimeout(Duration.ofSeconds(10))
+        .followRedirects(HttpClient.Redirect.NORMAL)
+        .build();
+
     private final JavaPlugin plugin;
     private final String owner;
     private final String repo;
@@ -36,14 +61,21 @@ public class UpdateChecker {
     private final boolean notifyAdmins;
     private final boolean autoDownload;
     private final String downloadPath;
-    
+
     private volatile String latestVersion = null;
     private volatile String downloadUrl = null;
     private volatile boolean updateAvailable = false;
-    
-    public UpdateChecker(JavaPlugin plugin, String owner, String repo,
-                         boolean enabled, boolean checkOnStartup, 
-                         boolean notifyAdmins, boolean autoDownload, String downloadPath) {
+
+    public UpdateChecker(
+        JavaPlugin plugin,
+        String owner,
+        String repo,
+        boolean enabled,
+        boolean checkOnStartup,
+        boolean notifyAdmins,
+        boolean autoDownload,
+        String downloadPath
+    ) {
         this.plugin = plugin;
         this.owner = owner;
         this.repo = repo;
@@ -53,174 +85,209 @@ public class UpdateChecker {
         this.autoDownload = autoDownload;
         this.downloadPath = downloadPath;
     }
-    
+
     /**
-     * Check for updates asynchronously.
-     * @return CompletableFuture that completes when check is done
+     * Check for updates asynchronously using Paper/Folia's AsyncScheduler.
      */
     public CompletableFuture<Boolean> checkForUpdates() {
+        CompletableFuture<Boolean> future = new CompletableFuture<>();
         if (!enabled) {
-            return CompletableFuture.completedFuture(false);
+            future.complete(false);
+            return future;
         }
-        
-        return CompletableFuture.supplyAsync(() -> {
+
+        if (!isSafeIdentifier(owner) || !isSafeIdentifier(repo)) {
+            plugin.getLogger().warning("Updater disabled due to invalid GitHub owner/repo configuration.");
+            future.complete(false);
+            return future;
+        }
+
+        plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
             try {
-                String apiUrl = String.format(GITHUB_API_URL, owner, repo);
-                HttpURLConnection connection = (HttpURLConnection) URI.create(apiUrl).toURL().openConnection();
-                connection.setRequestMethod("GET");
-                connection.setRequestProperty("User-Agent", USER_AGENT);
-                connection.setRequestProperty("Accept", "application/vnd.github.v3+json");
-                connection.setConnectTimeout(10000);
-                connection.setReadTimeout(10000);
-                
-                int responseCode = connection.getResponseCode();
-                if (responseCode != 200) {
-                    plugin.getLogger().warning("Failed to check for updates: HTTP " + responseCode);
-                    return false;
+                URI apiUri = URI.create(String.format(GITHUB_API_URL, owner, repo));
+                HttpRequest request = HttpRequest.newBuilder(apiUri)
+                    .timeout(Duration.ofSeconds(10))
+                    .header("User-Agent", USER_AGENT)
+                    .header("Accept", "application/vnd.github.v3+json")
+                    .GET()
+                    .build();
+
+                HttpResponse<String> response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+                if (response.statusCode() != 200) {
+                    plugin.getLogger().warning("Failed to check for updates: HTTP " + response.statusCode());
+                    future.complete(false);
+                    return;
                 }
-                
-                try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream()))) {
-                    StringBuilder response = new StringBuilder();
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        response.append(line);
-                    }
-                    
-                    JsonObject json = JsonParser.parseString(response.toString()).getAsJsonObject();
-                    String tagName = json.get("tag_name").getAsString();
-                    
-                    // Remove 'v' prefix if present
-                    latestVersion = tagName.startsWith("v") ? tagName.substring(1) : tagName;
-                    
-                    // Get download URL for the JAR asset
-                    if (json.has("assets") && json.getAsJsonArray("assets").size() > 0) {
-                        for (var asset : json.getAsJsonArray("assets")) {
-                            JsonObject assetObj = asset.getAsJsonObject();
-                            String name = assetObj.get("name").getAsString();
-                            if (name.endsWith(".jar")) {
-                                downloadUrl = assetObj.get("browser_download_url").getAsString();
-                                break;
-                            }
+
+                JsonObject json = JsonParser.parseString(response.body()).getAsJsonObject();
+                JsonElement tagElement = json.get("tag_name");
+                if (tagElement == null || !tagElement.isJsonPrimitive()) {
+                    plugin.getLogger().warning("Update check response missing valid tag_name.");
+                    future.complete(false);
+                    return;
+                }
+
+                String tagName = tagElement.getAsString();
+                String parsedVersion = tagName.startsWith("v") ? tagName.substring(1) : tagName;
+                if (!isSafeVersion(parsedVersion)) {
+                    plugin.getLogger().warning("Rejected unsafe version string from update API: " + parsedVersion);
+                    future.complete(false);
+                    return;
+                }
+
+                String foundDownloadUrl = null;
+                if (json.has("assets") && json.get("assets").isJsonArray()) {
+                    JsonArray assets = json.getAsJsonArray("assets");
+                    for (JsonElement asset : assets) {
+                        if (!asset.isJsonObject()) continue;
+                        JsonObject assetObj = asset.getAsJsonObject();
+                        JsonElement nameEl = assetObj.get("name");
+                        JsonElement urlEl = assetObj.get("browser_download_url");
+                        if (nameEl == null || urlEl == null) continue;
+                        String name = nameEl.getAsString();
+                        String candidateUrl = urlEl.getAsString();
+                        if (name.endsWith(".jar") && isAllowedDownloadUrl(candidateUrl)) {
+                            foundDownloadUrl = candidateUrl;
+                            break;
                         }
                     }
-                    
-                    String currentVersion = plugin.getPluginMeta().getVersion();
-                    updateAvailable = isNewerVersion(currentVersion, latestVersion);
-                    
-                    return updateAvailable;
                 }
+
+                latestVersion = parsedVersion;
+                downloadUrl = foundDownloadUrl;
+                String currentVersion = plugin.getPluginMeta().getVersion();
+                updateAvailable = isNewerVersion(currentVersion, parsedVersion);
+
+                future.complete(updateAvailable);
             } catch (Exception e) {
                 plugin.getLogger().log(Level.WARNING, "Failed to check for updates", e);
-                return false;
+                future.complete(false);
             }
         });
+
+        return future;
     }
-    
+
     /**
-     * Compare versions to determine if remote is newer.
-     * Handles versions like "1.0.0-build.42" and "1.0.0-dev"
-     */
-    private boolean isNewerVersion(String current, String remote) {
-        if (current == null || remote == null) return false;
-        
-        // Dev builds always show as outdated compared to release builds
-        if (current.endsWith("-dev")) {
-            return true;
-        }
-        
-        try {
-            // Parse build numbers from format like "1.0.0-build.42"
-            int currentBuild = extractBuildNumber(current);
-            int remoteBuild = extractBuildNumber(remote);
-            
-            if (currentBuild > 0 && remoteBuild > 0) {
-                return remoteBuild > currentBuild;
-            }
-            
-            // Fallback to string comparison for base versions
-            String currentBase = current.split("-")[0];
-            String remoteBase = remote.split("-")[0];
-            
-            String[] currentParts = currentBase.split("\\.");
-            String[] remoteParts = remoteBase.split("\\.");
-            
-            for (int i = 0; i < Math.max(currentParts.length, remoteParts.length); i++) {
-                int currentPart = i < currentParts.length ? Integer.parseInt(currentParts[i]) : 0;
-                int remotePart = i < remoteParts.length ? Integer.parseInt(remoteParts[i]) : 0;
-                
-                if (remotePart > currentPart) return true;
-                if (remotePart < currentPart) return false;
-            }
-            
-            return false;
-        } catch (NumberFormatException e) {
-            // If parsing fails, do simple string comparison
-            return !current.equals(remote);
-        }
-    }
-    
-    /**
-     * Extract build number from version string like "1.0.0-build.42"
-     */
-    private int extractBuildNumber(String version) {
-        if (version.contains("-build.")) {
-            try {
-                String buildPart = version.substring(version.indexOf("-build.") + 7);
-                return Integer.parseInt(buildPart);
-            } catch (NumberFormatException e) {
-                return -1;
-            }
-        }
-        return -1;
-    }
-    
-    /**
-     * Download the latest version to the specified path.
-     * @return CompletableFuture with the downloaded file path, or null on failure
+     * Download the latest release JAR with strict URL, path, and size checks.
      */
     public CompletableFuture<Path> downloadUpdate() {
-        if (downloadUrl == null) {
-            return CompletableFuture.completedFuture(null);
+        CompletableFuture<Path> future = new CompletableFuture<>();
+        String url = this.downloadUrl;
+        String version = this.latestVersion;
+
+        if (url == null || version == null) {
+            future.complete(null);
+            return future;
         }
-        
-        return CompletableFuture.supplyAsync(() -> {
+
+        if (!isSafeVersion(version)) {
+            plugin.getLogger().warning("Refusing to download unsafe version: " + version);
+            future.complete(null);
+            return future;
+        }
+
+        if (!isAllowedDownloadUrl(url)) {
+            plugin.getLogger().warning("Refusing to download from untrusted URL: " + url);
+            future.complete(null);
+            return future;
+        }
+
+        plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+            Path tmpPath = null;
             try {
-                Path downloadDir = plugin.getDataFolder().toPath().getParent().resolve(downloadPath);
+                Path pluginsDir = plugin.getDataFolder().toPath().toAbsolutePath().normalize().getParent();
+                if (pluginsDir == null) {
+                    plugin.getLogger().warning("Could not resolve plugins directory.");
+                    future.complete(null);
+                    return;
+                }
+
+                Path downloadDir = pluginsDir.resolve(downloadPath).normalize();
+                if (!downloadDir.startsWith(pluginsDir)) {
+                    plugin.getLogger().warning("Refusing to download outside plugins directory: " + downloadPath);
+                    future.complete(null);
+                    return;
+                }
+
+                String fileName = "EssentialUtils-" + version + ".jar";
+                Path targetPath = downloadDir.resolve(fileName).normalize();
+                if (!targetPath.startsWith(downloadDir)) {
+                    plugin.getLogger().warning("Refusing unsafe target path: " + fileName);
+                    future.complete(null);
+                    return;
+                }
+
                 Files.createDirectories(downloadDir);
-                
-                String fileName = "EssentialUtils-" + latestVersion + ".jar";
-                Path targetPath = downloadDir.resolve(fileName);
-                
+                tmpPath = downloadDir.resolve(fileName + ".tmp").normalize();
+
                 plugin.getLogger().info("Downloading update to: " + targetPath);
-                
-                HttpURLConnection connection = (HttpURLConnection) URI.create(downloadUrl).toURL().openConnection();
-                connection.setRequestMethod("GET");
-                connection.setRequestProperty("User-Agent", USER_AGENT);
-                connection.setConnectTimeout(30000);
-                connection.setReadTimeout(60000);
-                connection.setInstanceFollowRedirects(true);
-                
-                int responseCode = connection.getResponseCode();
-                if (responseCode != 200) {
-                    plugin.getLogger().warning("Failed to download update: HTTP " + responseCode);
-                    return null;
+
+                HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(Duration.ofSeconds(60))
+                    .header("User-Agent", USER_AGENT)
+                    .GET()
+                    .build();
+
+                HttpResponse<InputStream> response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofInputStream());
+                if (response.statusCode() != 200) {
+                    plugin.getLogger().warning("Failed to download update: HTTP " + response.statusCode());
+                    future.complete(null);
+                    return;
                 }
-                
-                try (InputStream in = connection.getInputStream()) {
-                    Files.copy(in, targetPath, StandardCopyOption.REPLACE_EXISTING);
+
+                // Verify final URI after redirects is still an allowed HTTPS GitHub host
+                if (!isAllowedDownloadUrl(response.uri().toString())) {
+                    plugin.getLogger().warning("Refusing download redirected to untrusted URI: " + response.uri());
+                    future.complete(null);
+                    return;
                 }
-                
+
+                long contentLength = response.headers().firstValueAsLong("content-length").orElse(-1L);
+                if (contentLength > MAX_DOWNLOAD_BYTES) {
+                    plugin.getLogger().warning("Update artifact exceeds maximum allowed size (" + contentLength + " bytes).");
+                    future.complete(null);
+                    return;
+                }
+
+                try (InputStream in = response.body(); OutputStream out = Files.newOutputStream(tmpPath)) {
+                    byte[] buffer = new byte[8192];
+                    long total = 0;
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        total += read;
+                        if (total > MAX_DOWNLOAD_BYTES) {
+                            throw new IOException("Update artifact exceeded maximum allowed size of " + MAX_DOWNLOAD_BYTES + " bytes");
+                        }
+                        out.write(buffer, 0, read);
+                    }
+                }
+
+                try {
+                    Files.move(tmpPath, targetPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(tmpPath, targetPath, StandardCopyOption.REPLACE_EXISTING);
+                }
+                tmpPath = null;
+
                 plugin.getLogger().info("Update downloaded successfully: " + fileName);
                 plugin.getLogger().info("Restart the server to apply the update.");
-                
-                return targetPath;
+
+                future.complete(targetPath);
             } catch (Exception e) {
+                if (tmpPath != null) {
+                    try {
+                        Files.deleteIfExists(tmpPath);
+                    } catch (IOException ignored) {}
+                }
                 plugin.getLogger().log(Level.WARNING, "Failed to download update", e);
-                return null;
+                future.complete(null);
             }
         });
+
+        return future;
     }
-    
+
     /**
      * Run the update check on startup if enabled.
      */
@@ -228,7 +295,7 @@ public class UpdateChecker {
         if (!enabled || !checkOnStartup) {
             return;
         }
-        
+
         checkForUpdates().thenAccept(hasUpdate -> {
             if (hasUpdate) {
                 plugin.getLogger().info("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
@@ -237,7 +304,7 @@ public class UpdateChecker {
                 plugin.getLogger().info("Latest:  " + latestVersion);
                 plugin.getLogger().info("Download: https://github.com/" + owner + "/" + repo + "/releases/latest");
                 plugin.getLogger().info("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
-                
+
                 if (autoDownload && downloadUrl != null) {
                     downloadUpdate();
                 }
@@ -246,36 +313,115 @@ public class UpdateChecker {
             }
         });
     }
-    
+
     /**
-     * Notify a player (admin) about available updates.
+     * Notify an admin player about an available update using their entity scheduler.
      */
     public void notifyPlayer(Player player) {
         if (!enabled || !notifyAdmins || !updateAvailable) {
             return;
         }
-        
+
         if (!player.hasPermission("essentialutils.admin")) {
             return;
         }
-        
+
         String releaseUrl = "https://github.com/" + owner + "/" + repo + "/releases/latest";
-        
+
         Component message = Component.text()
-            .append(Component.text("[EssentialUtils] ", NamedTextColor.GOLD, TextDecoration.BOLD))
+            .append(TextUtil.prefix())
             .append(Component.text("A new version is available! ", NamedTextColor.YELLOW))
             .append(Component.text("v" + latestVersion, NamedTextColor.GREEN))
-            .append(Component.text(" - "))
+            .append(Component.text(" - ", NamedTextColor.GRAY))
             .append(Component.text("[Download]", NamedTextColor.AQUA, TextDecoration.UNDERLINED)
                 .clickEvent(ClickEvent.openUrl(releaseUrl)))
             .build();
-        
-        // Schedule to run on the main thread (Folia-compatible)
-        Bukkit.getGlobalRegionScheduler().run(plugin, task -> {
-            player.sendMessage(message);
-        });
+
+        player.getScheduler().run(plugin, task -> player.sendMessage(message), null);
     }
-    
+
+    // ==================== VALIDATION & VERSION COMPARISON ====================
+
+    static boolean isSafeIdentifier(String value) {
+        return value != null
+            && !value.isEmpty()
+            && !value.equals(".")
+            && !value.equals("..")
+            && SAFE_IDENTIFIER.matcher(value).matches();
+    }
+
+    static boolean isSafeVersion(String version) {
+        return version != null
+            && !version.isEmpty()
+            && !version.contains("..")
+            && SAFE_VERSION.matcher(version).matches();
+    }
+
+    static boolean isAllowedDownloadUrl(String url) {
+        if (url == null || url.isEmpty()) {
+            return false;
+        }
+        try {
+            URI uri = URI.create(url);
+            if (!"https".equalsIgnoreCase(uri.getScheme())) {
+                return false;
+            }
+            String host = uri.getHost();
+            return host != null && ALLOWED_DOWNLOAD_HOSTS.contains(host.toLowerCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Compare semantic base versions (major.minor.patch) FIRST;
+     * compare "-build.N" suffixes only when base versions are equal.
+     */
+    static boolean isNewerVersion(String current, String remote) {
+        if (current == null || remote == null) return false;
+
+        if (current.endsWith("-dev") && !remote.endsWith("-dev")) {
+            return true;
+        }
+
+        try {
+            String currentBase = current.split("-", 2)[0];
+            String remoteBase = remote.split("-", 2)[0];
+
+            String[] currentParts = currentBase.split("\\.");
+            String[] remoteParts = remoteBase.split("\\.");
+
+            int maxLen = Math.max(currentParts.length, remoteParts.length);
+            for (int i = 0; i < maxLen; i++) {
+                int currentPart = i < currentParts.length ? Integer.parseInt(currentParts[i]) : 0;
+                int remotePart = i < remoteParts.length ? Integer.parseInt(remoteParts[i]) : 0;
+
+                if (remotePart > currentPart) return true;
+                if (remotePart < currentPart) return false;
+            }
+
+            // Base versions are equal: compare build numbers if both present
+            int currentBuild = extractBuildNumber(current);
+            int remoteBuild = extractBuildNumber(remote);
+            if (currentBuild >= 0 && remoteBuild >= 0) {
+                return remoteBuild > currentBuild;
+            }
+            return remoteBuild >= 0 && currentBuild < 0;
+        } catch (NumberFormatException e) {
+            return !current.equals(remote);
+        }
+    }
+
+    private static int extractBuildNumber(String version) {
+        int idx = version.indexOf("-build.");
+        if (idx < 0) return -1;
+        try {
+            return Integer.parseInt(version.substring(idx + 7));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
     // Getters
     public boolean isUpdateAvailable() { return updateAvailable; }
     public String getLatestVersion() { return latestVersion; }

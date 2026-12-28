@@ -4,7 +4,7 @@ authors: [ "@cryptofyre", "@PPekKunGzDev" ]
 website: https://cryptofy.re
 main: org.cryptofyre.essentialUtils.EssentialUtils
 version: ${version}
-api-version: '1.21'
+api-version: '26.1'
 folia-supported: true
 load: POSTWORLD
 

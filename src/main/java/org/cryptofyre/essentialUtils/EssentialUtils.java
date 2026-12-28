@@ -1,5 +1,6 @@
 package org.cryptofyre.essentialUtils;
 
+import org.bukkit.plugin.java.JavaPlugin;
 import org.cryptofyre.essentialUtils.command.AdminCommands;
 import org.cryptofyre.essentialUtils.config.ConfigMigrator;
 import org.cryptofyre.essentialUtils.config.PluginConfig;
@@ -10,11 +11,10 @@ import org.cryptofyre.essentialUtils.listener.ActivationListener;
 import org.cryptofyre.essentialUtils.state.StateManager;
 import org.cryptofyre.essentialUtils.updater.UpdateChecker;
 import org.cryptofyre.essentialUtils.work.WorkService;
-import org.bukkit.plugin.java.JavaPlugin;
 
 /**
  * EssentialUtils - Folia-compatible survival utilities plugin.
- * 
+ *
  * Features:
  * - Tree Feller: Crouch + axe to fell entire trees
  * - Vein Miner: Always active with pickaxe on ores
@@ -23,58 +23,40 @@ import org.bukkit.plugin.java.JavaPlugin;
  * - Tab Menu: Animated logo and server info
  */
 public final class EssentialUtils extends JavaPlugin {
-    private static EssentialUtils instance;
-    private PluginConfig cfg;
+    private static volatile EssentialUtils instance;
+    private volatile PluginConfig cfg;
     private StateManager states;
     private WorkService work;
     private ActionBarService actionBar;
     private ChunkLoaderFeature chunkLoader;
     private TabMenuService tabMenu;
-    private UpdateChecker updateChecker;
+    private volatile UpdateChecker updateChecker;
 
     @Override
     public void onEnable() {
         instance = this;
-        
-        // Save default config if none exists
+
         saveDefaultConfig();
-        
-        // Run config migrations (handles version checking and smart merge)
         new ConfigMigrator(this).migrate();
-        
-        // Load the (possibly migrated) config
+
         reloadConfig();
         loadPluginConfig();
 
-        // Initialize services
         states = new StateManager();
         actionBar = new ActionBarService(this);
-        work = new WorkService(this, cfg, states, actionBar);
-        
-        // Initialize new features
-        chunkLoader = new ChunkLoaderFeature(this, cfg);
+        work = new WorkService(this, states, actionBar);
+
+        chunkLoader = new ChunkLoaderFeature(this);
         tabMenu = new TabMenuService(this);
 
-        // Register event listener
         getServer().getPluginManager().registerEvents(
-            new ActivationListener(this, cfg, states, work, actionBar, chunkLoader, tabMenu), 
+            new ActivationListener(this, states, work, actionBar, chunkLoader, tabMenu),
             this
         );
 
-        // Register commands using Brigadier
         new AdminCommands(this).register();
 
-        // Initialize update checker
-        updateChecker = new UpdateChecker(
-            this,
-            cfg.updaterGithubOwner(),
-            cfg.updaterGithubRepo(),
-            cfg.updaterEnabled(),
-            cfg.updaterCheckOnStartup(),
-            cfg.updaterNotifyAdmins(),
-            cfg.updaterAutoDownload(),
-            cfg.updaterDownloadPath()
-        );
+        initUpdateChecker();
         updateChecker.runStartupCheck();
 
         getLogger().info("EssentialUtils enabled (Folia-compatible)");
@@ -96,43 +78,68 @@ public final class EssentialUtils extends JavaPlugin {
     }
 
     /**
-     * Load or reload the plugin configuration.
+     * Load or reload the plugin configuration snapshot.
      */
     public void loadPluginConfig() {
         this.cfg = new PluginConfig(getConfig());
     }
 
+    /**
+     * Full live reload of config and all configurable services.
+     */
+    public void reloadPlugin() {
+        reloadConfig();
+        loadPluginConfig();
+        if (chunkLoader != null) chunkLoader.reload();
+        if (tabMenu != null) tabMenu.reload();
+        initUpdateChecker();
+    }
+
+    private void initUpdateChecker() {
+        PluginConfig c = this.cfg;
+        this.updateChecker = new UpdateChecker(
+            this,
+            c.updaterGithubOwner(),
+            c.updaterGithubRepo(),
+            c.updaterEnabled(),
+            c.updaterCheckOnStartup(),
+            c.updaterNotifyAdmins(),
+            c.updaterAutoDownload(),
+            c.updaterDownloadPath()
+        );
+    }
+
     // ==================== ACCESSORS ====================
-    
-    public static EssentialUtils get() { 
-        return instance; 
+
+    public static EssentialUtils get() {
+        return instance;
     }
-    
-    public PluginConfig cfg() { 
-        return cfg; 
+
+    public PluginConfig cfg() {
+        return cfg;
     }
-    
-    public StateManager states() { 
-        return states; 
+
+    public StateManager states() {
+        return states;
     }
-    
-    public WorkService work() { 
-        return work; 
+
+    public WorkService work() {
+        return work;
     }
-    
-    public ActionBarService actionBar() { 
-        return actionBar; 
+
+    public ActionBarService actionBar() {
+        return actionBar;
     }
-    
-    public ChunkLoaderFeature chunkLoader() { 
-        return chunkLoader; 
+
+    public ChunkLoaderFeature chunkLoader() {
+        return chunkLoader;
     }
-    
-    public TabMenuService tabMenu() { 
-        return tabMenu; 
+
+    public TabMenuService tabMenu() {
+        return tabMenu;
     }
-    
-    public UpdateChecker updateChecker() { 
-        return updateChecker; 
+
+    public UpdateChecker updateChecker() {
+        return updateChecker;
     }
 }

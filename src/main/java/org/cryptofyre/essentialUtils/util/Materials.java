@@ -1,36 +1,36 @@
 package org.cryptofyre.essentialUtils.util;
 
 import org.bukkit.Material;
+import org.bukkit.Tag;
+import org.bukkit.inventory.ItemStack;
 
-import java.util.HashSet;
-import java.util.List;
-import java.util.Set;
-
+/**
+ * Tag-backed material and tool classification helpers.
+ * Using Paper/Minecraft tags ensures compatibility with newer wood and tool types (e.g. Copper tools).
+ */
 public final class Materials {
-    private Materials(){}
+    private Materials() {}
 
     public static boolean isLog(Material m, boolean includeStripped) {
-        String n = m.name();
-        if (n.endsWith("_LOG")) return true;
-        if (includeStripped && n.startsWith("STRIPPED_") && n.endsWith("_LOG")) return true;
-        return false;
+        if (!Tag.LOGS.isTagged(m)) {
+            return false;
+        }
+        return includeStripped || !m.name().startsWith("STRIPPED_");
     }
 
-    public static Set<Material> fromListPatterns(List<String> patterns) {
-        Set<Material> out = new HashSet<>();
-        for (String s : patterns) {
-            if (s.endsWith("*")) {
-                String prefix = s.substring(0, s.length()-1);
-                for (Material m : Material.values())
-                    if (m.name().startsWith(prefix)) out.add(m);
-            } else if (s.startsWith("*_")) {
-                String suffix = s.substring(1);
-                for (Material m : Material.values())
-                    if (m.name().endsWith(suffix)) out.add(m);
-            } else {
-                try { out.add(Material.valueOf(s)); } catch (Exception ignored) {}
-            }
-        }
-        return out;
+    public static boolean isLeaf(Material m) {
+        return Tag.LEAVES.isTagged(m);
+    }
+
+    public static boolean isAxe(ItemStack item) {
+        return item != null && !item.getType().isAir() && Tag.ITEMS_AXES.isTagged(item.getType());
+    }
+
+    public static boolean isPickaxe(ItemStack item) {
+        return item != null && !item.getType().isAir() && Tag.ITEMS_PICKAXES.isTagged(item.getType());
+    }
+
+    public static boolean isHoe(ItemStack item) {
+        return item != null && !item.getType().isAir() && Tag.ITEMS_HOES.isTagged(item.getType());
     }
 }

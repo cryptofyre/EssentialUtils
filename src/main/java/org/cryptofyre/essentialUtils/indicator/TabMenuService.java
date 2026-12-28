@@ -2,69 +2,76 @@ package org.cryptofyre.essentialUtils.indicator;
 
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.TextComponent;
 import net.kyori.adventure.text.format.TextColor;
 import net.kyori.adventure.text.format.TextDecoration;
-import org.cryptofyre.essentialUtils.EssentialUtils;
-import org.cryptofyre.essentialUtils.config.PluginConfig;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
+import org.cryptofyre.essentialUtils.EssentialUtils;
+import org.cryptofyre.essentialUtils.config.PluginConfig;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 
 /**
  * Tab Menu Service - Displays a stylized player list header and footer.
- * Features an animated logo and server info. Highly configurable.
- * Folia-compatible using global region scheduler.
+ * Precomputes shared header, decoration line, and global server metrics once per
+ * animation frame to minimize per-player allocations.
+ * Folia-compatible: detects unsupported global TPS once without throwing per-tick exceptions.
  */
 public class TabMenuService {
     private final EssentialUtils plugin;
-    
-    private ScheduledTask updateTask;
+
+    private volatile ScheduledTask updateTask;
+    private volatile boolean tpsSupported;
     private int animationFrame = 0;
-    
-    /** Always get fresh config to support hot-reloading */
-    private PluginConfig cfg() {
-        return plugin.cfg();
-    }
-    
-    // Animation color gradient frames
+
     private static final TextColor[] GRADIENT_COLORS = {
-        TextColor.color(0xFF6B6B), // Coral red
-        TextColor.color(0xFFA07A), // Light salmon
-        TextColor.color(0xFFD93D), // Golden yellow
-        TextColor.color(0x6BCB77), // Soft green
-        TextColor.color(0x4D96FF), // Sky blue
-        TextColor.color(0x9B59B6), // Purple
-        TextColor.color(0xE056FD), // Magenta pink
-        TextColor.color(0xFF6B6B), // Back to coral
+        TextColor.color(0xFF6B6B),
+        TextColor.color(0xFFA07A),
+        TextColor.color(0xFFD93D),
+        TextColor.color(0x6BCB77),
+        TextColor.color(0x4D96FF),
+        TextColor.color(0x9B59B6),
+        TextColor.color(0xE056FD),
+        TextColor.color(0xFF6B6B),
     };
-    
-    // Theme colors
+
     private static final TextColor ACCENT_GOLD = TextColor.color(0xF4A460);
     private static final TextColor ACCENT_GREEN = TextColor.color(0x28A745);
     private static final TextColor ACCENT_LIGHT = TextColor.color(0xDFE6E9);
     private static final TextColor ACCENT_DARK = TextColor.color(0x636E72);
-    
-    // Status colors
+
     private static final TextColor STATUS_GOOD = TextColor.color(0x00FF7F);
     private static final TextColor STATUS_MED = TextColor.color(0xFFD700);
     private static final TextColor STATUS_BAD = TextColor.color(0xFF4500);
-    
+
     public TabMenuService(EssentialUtils plugin) {
         this.plugin = plugin;
-        
+        this.tpsSupported = detectTpsSupport();
+
         if (cfg().tabMenuEnabled()) {
             startUpdateLoop();
         }
     }
-    
-    /**
-     * Start the tab menu update loop.
-     */
+
+    private PluginConfig cfg() {
+        return plugin.cfg();
+    }
+
+    private boolean detectTpsSupport() {
+        try {
+            double[] tps = Bukkit.getTPS();
+            return tps != null && tps.length > 0;
+        } catch (UnsupportedOperationException e) {
+            return false;
+        }
+    }
+
     private void startUpdateLoop() {
         int updateInterval = cfg().tabMenuUpdateInterval();
-        
+
         updateTask = plugin.getServer().getGlobalRegionScheduler().runAtFixedRate(
             plugin,
             task -> updateAllPlayers(),
@@ -72,218 +79,234 @@ public class TabMenuService {
             updateInterval
         );
     }
-    
+
     /**
-     * Update tab menu for all online players.
+     * Reload the tab menu task and apply/clear header and footer immediately.
      */
-    private void updateAllPlayers() {
-        animationFrame = (animationFrame + 1) % (GRADIENT_COLORS.length * 8);
-        
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            updatePlayer(player);
+    public void reload() {
+        ScheduledTask existing = updateTask;
+        if (existing != null) {
+            existing.cancel();
+            updateTask = null;
+        }
+
+        if (cfg().tabMenuEnabled()) {
+            startUpdateLoop();
+            updateAllPlayers();
+        } else {
+            clearAllPlayers();
         }
     }
-    
-    /**
-     * Update tab menu for a specific player.
-     */
+
+    private void clearAllPlayers() {
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            player.sendPlayerListHeaderAndFooter(Component.empty(), Component.empty());
+        }
+    }
+
+    private void updateAllPlayers() {
+        PluginConfig c = cfg();
+        if (!c.tabMenuEnabled()) return;
+
+        Collection<? extends Player> players = Bukkit.getOnlinePlayers();
+        if (players.isEmpty()) return;
+
+        animationFrame = (animationFrame + 1) % (GRADIENT_COLORS.length * 8);
+
+        // Precompute shared frame data ONCE per tick
+        Component decorativeLine = c.tabMenuShowDecorations() ? buildDecorativeLine(c) : Component.empty();
+        Component header = buildHeader(c, decorativeLine);
+        int onlineCount = players.size();
+        int maxPlayers = Bukkit.getMaxPlayers();
+        double tps = (c.tabMenuShowTps() && tpsSupported) ? readTps() : -1.0;
+
+        long usedMB = 0;
+        long maxMB = 1;
+        if (c.tabMenuShowMemory()) {
+            Runtime runtime = Runtime.getRuntime();
+            usedMB = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024);
+            maxMB = Math.max(1, runtime.maxMemory() / (1024 * 1024));
+        }
+
+        for (Player player : players) {
+            Component footer = buildFooter(c, decorativeLine, player, onlineCount, maxPlayers, tps, usedMB, maxMB);
+            player.sendPlayerListHeaderAndFooter(header, footer);
+        }
+    }
+
     public void updatePlayer(Player player) {
-        if (!cfg().tabMenuEnabled()) return;
-        
-        Component header = buildHeader();
-        Component footer = buildFooter(player);
-        
+        PluginConfig c = cfg();
+        if (!c.tabMenuEnabled()) return;
+
+        Component decorativeLine = c.tabMenuShowDecorations() ? buildDecorativeLine(c) : Component.empty();
+        Component header = buildHeader(c, decorativeLine);
+        int onlineCount = Bukkit.getOnlinePlayers().size();
+        int maxPlayers = Bukkit.getMaxPlayers();
+        double tps = (c.tabMenuShowTps() && tpsSupported) ? readTps() : -1.0;
+
+        long usedMB = 0;
+        long maxMB = 1;
+        if (c.tabMenuShowMemory()) {
+            Runtime runtime = Runtime.getRuntime();
+            usedMB = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024);
+            maxMB = Math.max(1, runtime.maxMemory() / (1024 * 1024));
+        }
+
+        Component footer = buildFooter(c, decorativeLine, player, onlineCount, maxPlayers, tps, usedMB, maxMB);
         player.sendPlayerListHeaderAndFooter(header, footer);
     }
-    
-    /**
-     * Build the header with animated logo.
-     */
-    private Component buildHeader() {
-        Component header = Component.empty();
-        
-        // Top decoration
-        if (cfg().tabMenuShowDecorations()) {
-            header = header.append(Component.newline());
-            header = header.append(buildDecorativeLine());
+
+    private Component buildHeader(PluginConfig c, Component decorativeLine) {
+        TextComponent.Builder builder = Component.text();
+
+        if (c.tabMenuShowDecorations()) {
+            builder.append(Component.newline());
+            builder.append(decorativeLine);
         }
-        header = header.append(Component.newline());
-        
-        // Animated logo
-        header = header.append(buildAnimatedLogo());
-        header = header.append(Component.newline());
-        
-        // Optional tagline
-        String tagline = cfg().tabMenuHeaderTagline();
+        builder.append(Component.newline());
+
+        builder.append(buildAnimatedLogo(c.tabMenuLogoText()));
+        builder.append(Component.newline());
+
+        String tagline = c.tabMenuHeaderTagline();
         if (!tagline.isEmpty()) {
-            header = header.append(
-                Component.text(tagline, ACCENT_DARK).decorate(TextDecoration.ITALIC)
-            );
-            header = header.append(Component.newline());
+            builder.append(Component.text(tagline, ACCENT_DARK).decorate(TextDecoration.ITALIC));
+            builder.append(Component.newline());
         }
-        
-        // Server IP
-        String serverIp = cfg().tabMenuServerIp();
+
+        String serverIp = c.tabMenuServerIp();
         if (!serverIp.isEmpty()) {
-            if (cfg().tabMenuShowDecorations()) {
-                header = header.append(
-                    Component.text("✦ ", ACCENT_GOLD)
-                        .append(Component.text(serverIp, ACCENT_LIGHT).decorate(TextDecoration.BOLD))
-                        .append(Component.text(" ✦", ACCENT_GOLD))
-                );
+            if (c.tabMenuShowDecorations()) {
+                builder.append(Component.text("✦ ", ACCENT_GOLD))
+                    .append(Component.text(serverIp, ACCENT_LIGHT).decorate(TextDecoration.BOLD))
+                    .append(Component.text(" ✦", ACCENT_GOLD));
             } else {
-                header = header.append(
-                    Component.text(serverIp, ACCENT_LIGHT).decorate(TextDecoration.BOLD)
-                );
+                builder.append(Component.text(serverIp, ACCENT_LIGHT).decorate(TextDecoration.BOLD));
             }
-            header = header.append(Component.newline());
+            builder.append(Component.newline());
         }
-        
-        // Bottom decoration
-        if (cfg().tabMenuShowDecorations()) {
-            header = header.append(buildDecorativeLine());
-            header = header.append(Component.newline());
+
+        if (c.tabMenuShowDecorations()) {
+            builder.append(decorativeLine);
+            builder.append(Component.newline());
         }
-        
-        return header;
+
+        return builder.build();
     }
-    
-    /**
-     * Build the animated logo with flowing gradient.
-     */
-    private Component buildAnimatedLogo() {
-        String logoText = cfg().tabMenuLogoText();
+
+    private Component buildAnimatedLogo(String logoText) {
         if (logoText.isEmpty()) return Component.empty();
-        
-        Component logo = Component.empty();
-        
-        for (int i = 0; i < logoText.length(); i++) {
-            char c = logoText.charAt(i);
-            
-            // Calculate color based on position and animation frame
-            float phase = (animationFrame / 8.0f + i / (float) logoText.length()) % 1.0f;
+
+        TextComponent.Builder builder = Component.text();
+        int len = logoText.length();
+        for (int i = 0; i < len; i++) {
+            float phase = (animationFrame / 8.0f + i / (float) len) % 1.0f;
             TextColor color = interpolateGradient(phase);
-            
-            logo = logo.append(
-                Component.text(String.valueOf(c), color)
-                    .decorate(TextDecoration.BOLD)
-            );
+            builder.append(Component.text(String.valueOf(logoText.charAt(i)), color).decorate(TextDecoration.BOLD));
         }
-        
-        return logo;
+        return builder.build();
     }
-    
-    /**
-     * Interpolate between gradient colors for smooth animation.
-     */
+
     private TextColor interpolateGradient(float phase) {
         float scaledPhase = phase * (GRADIENT_COLORS.length - 1);
         int index1 = (int) scaledPhase;
         int index2 = (index1 + 1) % GRADIENT_COLORS.length;
         float t = scaledPhase - index1;
-        
+
         TextColor c1 = GRADIENT_COLORS[index1];
         TextColor c2 = GRADIENT_COLORS[index2];
-        
+
         int r = (int) (c1.red() + (c2.red() - c1.red()) * t);
         int g = (int) (c1.green() + (c2.green() - c1.green()) * t);
         int b = (int) (c1.blue() + (c2.blue() - c1.blue()) * t);
-        
+
         return TextColor.color(r, g, b);
     }
-    
-    /**
-     * Build decorative line separator.
-     */
-    private Component buildDecorativeLine() {
-        String style = cfg().tabMenuDecorationStyle();
-        int length = cfg().tabMenuDecorationLength();
-        
-        Component line = Component.empty();
-        
+
+    private Component buildDecorativeLine(PluginConfig c) {
+        String style = c.tabMenuDecorationStyle();
+        int length = c.tabMenuDecorationLength();
+
+        TextComponent.Builder builder = Component.text();
         for (int i = 0; i < length; i++) {
             float phase = (animationFrame / 16.0f + i / (float) length) % 1.0f;
             int brightness = (int) (60 + Math.sin(phase * Math.PI * 2) * 20);
             TextColor color = TextColor.color(brightness + 40, brightness + 50, brightness + 60);
-            
-            line = line.append(Component.text(style, color));
+            builder.append(Component.text(style, color));
         }
-        
-        return line;
+        return builder.build();
     }
-    
-    /**
-     * Build the footer with player stats.
-     */
-    private Component buildFooter(Player player) {
-        Component footer = Component.empty();
-        boolean compact = cfg().tabMenuCompactMode();
-        
-        // Top decoration
-        if (cfg().tabMenuShowDecorations()) {
-            footer = footer.append(Component.newline());
-            footer = footer.append(buildDecorativeLine());
+
+    private Component buildFooter(
+        PluginConfig c,
+        Component decorativeLine,
+        Player player,
+        int onlineCount,
+        int maxPlayers,
+        double tps,
+        long usedMB,
+        long maxMB
+    ) {
+        TextComponent.Builder builder = Component.text();
+
+        if (c.tabMenuShowDecorations()) {
+            builder.append(Component.newline());
+            builder.append(decorativeLine);
         }
-        footer = footer.append(Component.newline());
-        
-        if (compact) {
-            footer = footer.append(buildCompactStats(player));
+        builder.append(Component.newline());
+
+        if (c.tabMenuCompactMode()) {
+            builder.append(buildCompactStats(c, player, onlineCount, maxPlayers, tps, usedMB, maxMB));
         } else {
-            footer = footer.append(buildExpandedStats(player));
+            builder.append(buildExpandedStats(c, player, onlineCount, maxPlayers, tps, usedMB, maxMB));
         }
-        
-        // Chunk info
-        if (cfg().chunkLoaderEnabled() && cfg().tabMenuShowChunkInfo()) {
+
+        if (c.chunkLoaderEnabled() && c.tabMenuShowChunkInfo()) {
             var chunkLoader = plugin.chunkLoader();
             if (chunkLoader != null) {
                 int claimed = chunkLoader.getClaimedCount(player);
                 int maxChunks = chunkLoader.getMaxChunks();
-                footer = footer.append(
-                    Component.text("📦 ", ACCENT_GOLD)
-                        .append(Component.text(claimed, ACCENT_GREEN).decorate(TextDecoration.BOLD))
-                        .append(Component.text("/" + maxChunks, ACCENT_DARK))
-                );
-                footer = footer.append(Component.newline());
+                builder.append(Component.text("📦 ", ACCENT_GOLD))
+                    .append(Component.text(claimed, ACCENT_GREEN).decorate(TextDecoration.BOLD))
+                    .append(Component.text("/" + maxChunks, ACCENT_DARK))
+                    .append(Component.newline());
             }
         }
-        
-        // Footer tagline
-        String tagline = cfg().tabMenuFooterTagline();
+
+        String tagline = c.tabMenuFooterTagline();
         if (!tagline.isEmpty()) {
-            footer = footer.append(
-                Component.text(tagline, ACCENT_DARK).decorate(TextDecoration.ITALIC)
-            );
-            footer = footer.append(Component.newline());
+            builder.append(Component.text(tagline, ACCENT_DARK).decorate(TextDecoration.ITALIC));
+            builder.append(Component.newline());
         }
-        
-        // Bottom decoration
-        if (cfg().tabMenuShowDecorations()) {
-            footer = footer.append(buildDecorativeLine());
-            footer = footer.append(Component.newline());
+
+        if (c.tabMenuShowDecorations()) {
+            builder.append(decorativeLine);
+            builder.append(Component.newline());
         }
-        
-        return footer;
+
+        return builder.build();
     }
-    
-    /**
-     * Build compact stats (single line).
-     */
-    private Component buildCompactStats(Player player) {
-        List<Component> parts = new ArrayList<>();
-        
-        // Players
-        if (cfg().tabMenuShowPlayers()) {
-            int online = Bukkit.getOnlinePlayers().size();
-            int max = Bukkit.getMaxPlayers();
+
+    private Component buildCompactStats(
+        PluginConfig c,
+        Player player,
+        int onlineCount,
+        int maxPlayers,
+        double tps,
+        long usedMB,
+        long maxMB
+    ) {
+        List<Component> parts = new ArrayList<>(4);
+
+        if (c.tabMenuShowPlayers()) {
             parts.add(
                 Component.text("👥 ", ACCENT_GREEN)
-                    .append(Component.text(online, ACCENT_GOLD).decorate(TextDecoration.BOLD))
-                    .append(Component.text("/" + max, ACCENT_DARK))
+                    .append(Component.text(onlineCount, ACCENT_GOLD).decorate(TextDecoration.BOLD))
+                    .append(Component.text("/" + maxPlayers, ACCENT_DARK))
             );
         }
-        
-        // Ping
-        if (cfg().tabMenuShowPing()) {
+
+        if (c.tabMenuShowPing()) {
             int ping = player.getPing();
             TextColor pingColor = ping < 50 ? STATUS_GOOD : (ping < 150 ? STATUS_MED : STATUS_BAD);
             parts.add(
@@ -291,22 +314,16 @@ public class TabMenuService {
                     .append(Component.text(ping + "ms", pingColor).decorate(TextDecoration.BOLD))
             );
         }
-        
-        // TPS
-        if (cfg().tabMenuShowTps()) {
-            double tps = getTPS();
+
+        if (tps >= 0.0) {
             TextColor tpsColor = tps >= 19.0 ? STATUS_GOOD : (tps >= 15.0 ? STATUS_MED : STATUS_BAD);
             parts.add(
                 Component.text("⚡ ", tpsColor)
                     .append(Component.text(String.format("%.0f", tps), tpsColor).decorate(TextDecoration.BOLD))
             );
         }
-        
-        // Memory
-        if (cfg().tabMenuShowMemory()) {
-            Runtime runtime = Runtime.getRuntime();
-            long usedMB = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024);
-            long maxMB = runtime.maxMemory() / (1024 * 1024);
+
+        if (c.tabMenuShowMemory()) {
             double memPercent = (double) usedMB / maxMB;
             TextColor memColor = memPercent < 0.7 ? STATUS_GOOD : (memPercent < 0.9 ? STATUS_MED : STATUS_BAD);
             parts.add(
@@ -314,115 +331,89 @@ public class TabMenuService {
                     .append(Component.text(usedMB + "MB", memColor).decorate(TextDecoration.BOLD))
             );
         }
-        
-        // Join with separators
-        Component result = Component.empty();
+
+        TextComponent.Builder builder = Component.text();
         for (int i = 0; i < parts.size(); i++) {
             if (i > 0) {
-                result = result.append(Component.text("  ", ACCENT_DARK));
+                builder.append(Component.text("  ", ACCENT_DARK));
             }
-            result = result.append(parts.get(i));
+            builder.append(parts.get(i));
         }
-        result = result.append(Component.newline());
-        
-        return result;
+        builder.append(Component.newline());
+        return builder.build();
     }
-    
-    /**
-     * Build expanded stats (multiple lines).
-     */
-    private Component buildExpandedStats(Player player) {
-        Component stats = Component.empty();
-        
-        // Players
-        if (cfg().tabMenuShowPlayers()) {
-            int online = Bukkit.getOnlinePlayers().size();
-            int max = Bukkit.getMaxPlayers();
-            stats = stats.append(
-                Component.text("👥 ", ACCENT_GREEN)
-                    .append(Component.text("Players: ", ACCENT_LIGHT))
-                    .append(Component.text(online, ACCENT_GOLD).decorate(TextDecoration.BOLD))
-                    .append(Component.text("/" + max, ACCENT_DARK))
-            );
-            stats = stats.append(Component.newline());
+
+    private Component buildExpandedStats(
+        PluginConfig c,
+        Player player,
+        int onlineCount,
+        int maxPlayers,
+        double tps,
+        long usedMB,
+        long maxMB
+    ) {
+        TextComponent.Builder builder = Component.text();
+
+        if (c.tabMenuShowPlayers()) {
+            builder.append(Component.text("👥 ", ACCENT_GREEN))
+                .append(Component.text("Players: ", ACCENT_LIGHT))
+                .append(Component.text(onlineCount, ACCENT_GOLD).decorate(TextDecoration.BOLD))
+                .append(Component.text("/" + maxPlayers, ACCENT_DARK))
+                .append(Component.newline());
         }
-        
-        // Ping
-        if (cfg().tabMenuShowPing()) {
+
+        if (c.tabMenuShowPing()) {
             int ping = player.getPing();
             TextColor pingColor = ping < 50 ? STATUS_GOOD : (ping < 150 ? STATUS_MED : STATUS_BAD);
-            stats = stats.append(
-                Component.text("📶 ", pingColor)
-                    .append(Component.text("Ping: ", ACCENT_LIGHT))
-                    .append(Component.text(ping + "ms", pingColor).decorate(TextDecoration.BOLD))
-            );
-            stats = stats.append(Component.newline());
+            builder.append(Component.text("📶 ", pingColor))
+                .append(Component.text("Ping: ", ACCENT_LIGHT))
+                .append(Component.text(ping + "ms", pingColor).decorate(TextDecoration.BOLD))
+                .append(Component.newline());
         }
-        
-        // TPS
-        if (cfg().tabMenuShowTps()) {
-            double tps = getTPS();
+
+        if (tps >= 0.0) {
             TextColor tpsColor = tps >= 19.0 ? STATUS_GOOD : (tps >= 15.0 ? STATUS_MED : STATUS_BAD);
-            stats = stats.append(
-                Component.text("⚡ ", tpsColor)
-                    .append(Component.text("TPS: ", ACCENT_LIGHT))
-                    .append(Component.text(String.format("%.1f", tps), tpsColor).decorate(TextDecoration.BOLD))
-            );
-            stats = stats.append(Component.newline());
+            builder.append(Component.text("⚡ ", tpsColor))
+                .append(Component.text("TPS: ", ACCENT_LIGHT))
+                .append(Component.text(String.format("%.1f", tps), tpsColor).decorate(TextDecoration.BOLD))
+                .append(Component.newline());
         }
-        
-        // Memory
-        if (cfg().tabMenuShowMemory()) {
-            Runtime runtime = Runtime.getRuntime();
-            long usedMB = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024);
-            long maxMB = runtime.maxMemory() / (1024 * 1024);
+
+        if (c.tabMenuShowMemory()) {
             double memPercent = (double) usedMB / maxMB;
             TextColor memColor = memPercent < 0.7 ? STATUS_GOOD : (memPercent < 0.9 ? STATUS_MED : STATUS_BAD);
-            stats = stats.append(
-                Component.text("💾 ", memColor)
-                    .append(Component.text("Memory: ", ACCENT_LIGHT))
-                    .append(Component.text(usedMB + "MB", memColor).decorate(TextDecoration.BOLD))
-                    .append(Component.text("/" + maxMB + "MB", ACCENT_DARK))
-            );
-            stats = stats.append(Component.newline());
+            builder.append(Component.text("💾 ", memColor))
+                .append(Component.text("Memory: ", ACCENT_LIGHT))
+                .append(Component.text(usedMB + "MB", memColor).decorate(TextDecoration.BOLD))
+                .append(Component.text("/" + maxMB + "MB", ACCENT_DARK))
+                .append(Component.newline());
         }
-        
-        return stats;
+
+        return builder.build();
     }
-    
-    /**
-     * Get current server TPS.
-     */
-    private double getTPS() {
+
+    private double readTps() {
         try {
             double[] tps = Bukkit.getTPS();
             return Math.min(20.0, tps[0]);
-        } catch (Exception e) {
-            return 20.0;
+        } catch (UnsupportedOperationException e) {
+            tpsSupported = false;
+            return -1.0;
         }
     }
-    
-    /**
-     * Called when a player joins.
-     */
+
     public void onPlayerJoin(Player player) {
         if (cfg().tabMenuEnabled()) {
-            player.getScheduler().runDelayed(plugin, task -> {
-                updatePlayer(player);
-            }, null, 5L);
+            player.getScheduler().runDelayed(plugin, task -> updatePlayer(player), null, 5L);
         }
     }
-    
-    /**
-     * Shutdown the service.
-     */
+
     public void shutdown() {
-        if (updateTask != null) {
-            updateTask.cancel();
+        ScheduledTask existing = updateTask;
+        if (existing != null) {
+            existing.cancel();
+            updateTask = null;
         }
-        
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            player.sendPlayerListHeaderAndFooter(Component.empty(), Component.empty());
-        }
+        clearAllPlayers();
     }
 }

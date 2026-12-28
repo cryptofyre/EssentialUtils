@@ -1,5 +1,18 @@
 package org.cryptofyre.essentialUtils.listener;
 
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.block.Block;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.player.PlayerItemHeldEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerToggleSneakEvent;
+import org.bukkit.inventory.ItemStack;
 import org.cryptofyre.essentialUtils.EssentialUtils;
 import org.cryptofyre.essentialUtils.config.PluginConfig;
 import org.cryptofyre.essentialUtils.features.chunkloader.ChunkLoaderFeature;
@@ -13,33 +26,26 @@ import org.cryptofyre.essentialUtils.state.StateManager;
 import org.cryptofyre.essentialUtils.util.Materials;
 import org.cryptofyre.essentialUtils.work.WorkItem;
 import org.cryptofyre.essentialUtils.work.WorkService;
-import org.bukkit.Location;
-import org.bukkit.Material;
-import org.bukkit.block.Block;
-import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.EventPriority;
-import org.bukkit.event.Listener;
-import org.bukkit.event.block.BlockBreakEvent;
-import org.bukkit.event.player.PlayerJoinEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
-import org.bukkit.event.player.PlayerToggleSneakEvent;
-import org.bukkit.inventory.ItemStack;
 
 import java.util.Set;
 
 /**
- * Handles feature activation based on tool usage and sneaking.
- * 
+ * Handles feature activation based on tool usage, sneaking, and permissions.
+ *
  * Activation rules:
- * - Tree Feller: Crouch + break with axe
- * - VeinMiner: Break ore with pickaxe (always active)
- * - AutoFarm: Break crop with hoe (always active)
- * - Chunk Loader: Crouch + break crop with hoe to claim chunk
+ * - Tree Feller: Crouch + break log with axe (essentialutils.treefeller)
+ * - VeinMiner: Break ore with pickaxe (essentialutils.veinminer)
+ * - AutoFarm: Break mature crop with hoe (essentialutils.autofarm)
+ * - Chunk Loader: Crouch + break crop with hoe to claim chunk (essentialutils.chunkloader)
  */
 public class ActivationListener implements Listener {
+    private static final String PERM_USE = "essentialutils.use";
+    private static final String PERM_TREEFELLER = "essentialutils.treefeller";
+    private static final String PERM_VEINMINER = "essentialutils.veinminer";
+    private static final String PERM_AUTOFARM = "essentialutils.autofarm";
+    private static final String PERM_CHUNKLOADER = "essentialutils.chunkloader";
+
     private final EssentialUtils plugin;
-    private final PluginConfig cfg;
     private final StateManager states;
     private final WorkService work;
     private final ActionBarService actionBar;
@@ -50,34 +56,28 @@ public class ActivationListener implements Listener {
     private final VeinMineFeature vein;
     private final AutoFarmFeature farm;
 
-    public ActivationListener(EssentialUtils plugin, PluginConfig cfg, StateManager states, 
-                              WorkService work, ActionBarService actionBar,
-                              ChunkLoaderFeature chunkLoader, TabMenuService tabMenu) {
+    public ActivationListener(
+        EssentialUtils plugin,
+        StateManager states,
+        WorkService work,
+        ActionBarService actionBar,
+        ChunkLoaderFeature chunkLoader,
+        TabMenuService tabMenu
+    ) {
         this.plugin = plugin;
-        this.cfg = cfg;
         this.states = states;
         this.work = work;
         this.actionBar = actionBar;
         this.chunkLoader = chunkLoader;
         this.tabMenu = tabMenu;
 
-        this.tree = new TreeAssistFeature(cfg);
-        this.vein = new VeinMineFeature(cfg);
-        this.farm = new AutoFarmFeature(cfg);
+        this.tree = new TreeAssistFeature(plugin);
+        this.vein = new VeinMineFeature(plugin);
+        this.farm = new AutoFarmFeature(plugin);
     }
 
-    // ==================== TOOL CHECKS ====================
-    
-    private boolean isAxe(ItemStack it) { 
-        return it != null && it.getType().name().endsWith("_AXE"); 
-    }
-    
-    private boolean isPick(ItemStack it) { 
-        return it != null && it.getType().name().endsWith("_PICKAXE"); 
-    }
-    
-    private boolean isHoe(ItemStack it) { 
-        return it != null && it.getType().name().endsWith("_HOE"); 
+    private PluginConfig cfg() {
+        return plugin.cfg();
     }
 
     // ==================== PLAYER JOIN/QUIT ====================
@@ -85,288 +85,20 @@ public class ActivationListener implements Listener {
     @EventHandler
     public void onJoin(PlayerJoinEvent e) {
         Player p = e.getPlayer();
-        
-        // Initialize tab menu for joining player
+
         if (tabMenu != null) {
             tabMenu.onPlayerJoin(p);
         }
-        
-        // Notify admins about available updates
+
         if (plugin.updateChecker() != null) {
-            // Small delay to ensure player is fully joined
             p.getScheduler().runDelayed(plugin, task -> {
-                plugin.updateChecker().notifyPlayer(p);
-            }, null, 40L); // 2 second delay
-        }
-    }
-
-    // ==================== SNEAK HANDLING (Tree Feller Indicator) ====================
-    
-    @EventHandler
-    public void onSneak(PlayerToggleSneakEvent e) {
-        Player p = e.getPlayer();
-        ItemStack hand = p.getInventory().getItemInMainHand();
-        
-        if (e.isSneaking()) {
-            // Show Tree Feller indicator if holding axe and feature enabled
-            if (cfg.treeFellerEnabled() && cfg.treeFellerShowIndicator() && isAxe(hand)) {
-                actionBar.showPersistent(p, cfg.treeFellerActiveMessage());
-            }
-        } else {
-            // Hide indicator when stopping sneaking
-            if (actionBar.hasPersistent(p)) {
-                actionBar.clearPersistent(p);
-            }
-        }
-    }
-
-    // ==================== BLOCK BREAK HANDLING ====================
-    
-    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    public void onBlockBreak(BlockBreakEvent e) {
-        Player p = e.getPlayer();
-        Block b = e.getBlock();
-        ItemStack hand = p.getInventory().getItemInMainHand();
-        
-        // Check if player is already processing
-        if (states.isActive(p)) {
-            // Allow Tree Feller to queue additional trees while processing
-            // This fixes the race condition when breaking multiple trees quickly
-            if (cfg.treeFellerEnabled() && p.isSneaking() && isAxe(hand) && tree.canTrigger(p, b)) {
-                handleTreeFellerQueue(p, b, e);
-                return;
-            }
-            // Block other features while processing
-            return;
-        }
-
-        // Try Tree Feller (requires crouching + axe)
-        if (cfg.treeFellerEnabled() && p.isSneaking() && isAxe(hand)) {
-            if (tree.canTrigger(p, b)) {
-                handleTreeFeller(p, b, e);
-                return;
-            }
-        }
-        
-        // Try VeinMiner (always active with pickaxe)
-        if (cfg.veinMinerEnabled() && isPick(hand)) {
-            if (vein.canTrigger(p, b)) {
-                handleVeinMiner(p, b, e);
-                return;
-            }
-        }
-        
-        // Try AutoFarm (always active with hoe)
-        if (cfg.autoFarmEnabled() && isHoe(hand)) {
-            if (farm.canTrigger(p, b)) {
-                // Check for chunk claim while sneaking
-                if (p.isSneaking() && cfg.chunkLoaderEnabled() && cfg.chunkLoaderClaimOnFarm()) {
-                    handleChunkClaim(p, b);
+                var checker = plugin.updateChecker();
+                if (checker != null) {
+                    checker.notifyPlayer(p);
                 }
-                
-                handleAutoFarm(p, b, e);
-                return;
-            }
+            }, null, 40L);
         }
     }
-
-    // ==================== FEATURE HANDLERS ====================
-
-    /**
-     * Handle Tree Feller activation.
-     */
-    private void handleTreeFeller(Player p, Block origin, BlockBreakEvent e) {
-        Set<Block> targets = tree.collectTargets(p, origin);
-        
-        if (targets.isEmpty()) {
-            return; // Let normal break happen
-        }
-        
-        // Cancel the original break event - we'll handle it
-        e.setCancelled(true);
-        
-        // Find stump for replanting
-        Block stump = findStump(targets);
-        Material logType = origin.getType();
-        Location stumpLocation = stump != null ? stump.getLocation() : origin.getLocation();
-        
-        // Start tracking
-        states.startTreeFeller(p, logType, stumpLocation);
-        states.set(p, PlayerState.ACTIVE);
-        
-        // Queue all blocks
-        queueTreeBlocks(p, targets);
-        
-        // Queue sapling replant if enabled
-        // Plant at stump position (where the bottom log was, now will be air)
-        if (cfg.treeFellerReplant() && stump != null) {
-            Material sapling = TreeAssistFeature.saplingForLog(logType);
-            Block plantPos = stump; // Plant where the stump log was (on top of dirt/grass)
-            
-            // Delay replant to after tree is broken
-            p.getScheduler().runDelayed(plugin, task -> {
-                work.queue(p).add(WorkItem.plantSapling(p, plantPos, sapling, 10));
-            }, null, 20L);
-        }
-        
-        // Clear persistent indicator and start work loop
-        actionBar.clearPersistent(p);
-        work.ensureLoop(p);
-    }
-
-    /**
-     * Handle queuing additional tree blocks when already processing.
-     * This is called when the player breaks a second tree while the first is still being processed.
-     * Does not reinitialize tracking - just adds more blocks to the work queue.
-     */
-    private void handleTreeFellerQueue(Player p, Block origin, BlockBreakEvent e) {
-        Set<Block> targets = tree.collectTargets(p, origin);
-        
-        if (targets.isEmpty()) {
-            return; // Let normal break happen
-        }
-        
-        // Cancel the original break event - we'll handle it
-        e.setCancelled(true);
-        
-        // Find stump for replanting
-        Block stump = findStump(targets);
-        Material logType = origin.getType();
-        
-        // Queue all blocks (don't reinitialize tracking, just add to existing queue)
-        queueTreeBlocks(p, targets);
-        
-        // Queue sapling replant if enabled
-        if (cfg.treeFellerReplant() && stump != null) {
-            Material sapling = TreeAssistFeature.saplingForLog(logType);
-            Block plantPos = stump;
-            
-            // Delay replant to after tree is broken
-            p.getScheduler().runDelayed(plugin, task -> {
-                work.queue(p).add(WorkItem.plantSapling(p, plantPos, sapling, 10));
-            }, null, 20L);
-        }
-        
-        // Work loop is already running, just ensure it's active
-        work.ensureLoop(p);
-    }
-
-    /**
-     * Queue tree blocks (logs and leaves) for processing.
-     */
-    private void queueTreeBlocks(Player p, Set<Block> targets) {
-        int idx = 0;
-        for (Block tb : targets) {
-            boolean isLeaf = tb.getType().name().endsWith("_LEAVES");
-            int delay = idx; // Simple stagger
-            
-            if (isLeaf) {
-                work.queue(p).add(WorkItem.breakLeaf(p, tb, delay));
-            } else {
-                work.queue(p).add(WorkItem.breakLog(p, tb, delay));
-            }
-            idx++;
-        }
-    }
-
-    /**
-     * Handle VeinMiner activation.
-     */
-    private void handleVeinMiner(Player p, Block origin, BlockBreakEvent e) {
-        Set<Block> targets = vein.collectTargets(p, origin);
-        
-        if (targets.isEmpty() || targets.size() == 1) {
-            return; // Single ore, let normal break happen
-        }
-        
-        // Cancel the original break event - we'll handle it
-        e.setCancelled(true);
-        
-        // Start tracking
-        states.startVeinMine(p, origin.getLocation(), origin.getType());
-        states.set(p, PlayerState.ACTIVE);
-        
-        // Queue all ores
-        int idx = 0;
-        for (Block ore : targets) {
-            int delay = idx / 4; // Break 4 per tick
-            work.queue(p).add(WorkItem.breakOre(p, ore, delay));
-            idx++;
-        }
-        
-        work.ensureLoop(p);
-    }
-
-    /**
-     * Handle AutoFarm activation.
-     */
-    private void handleAutoFarm(Player p, Block origin, BlockBreakEvent e) {
-        Set<Block> targets = farm.collectTargets(p, origin);
-        
-        if (targets.isEmpty() || targets.size() == 1) {
-            return; // Single crop, let normal break happen
-        }
-        
-        // Cancel the original break event - we'll handle it
-        e.setCancelled(true);
-        
-        states.set(p, PlayerState.ACTIVE);
-        
-        // Queue all crops
-        for (Block crop : targets) {
-            work.queue(p).add(WorkItem.breakCrop(p, crop));
-        }
-        
-        work.ensureLoop(p);
-    }
-
-    /**
-     * Handle chunk claim when sneaking + farming.
-     */
-    private void handleChunkClaim(Player p, Block origin) {
-        if (chunkLoader == null) return;
-        
-        // Try to claim the chunk
-        ChunkLoaderFeature.ClaimResult result = chunkLoader.claimChunk(p, origin.getChunk());
-        
-        // Show feedback
-        if (cfg.chunkLoaderShowClaimMessage()) {
-            if (result.isSuccess()) {
-                int current = chunkLoader.getClaimedCount(p);
-                int max = chunkLoader.getMaxChunks();
-                String msg = cfg.chunkLoaderClaimMessage()
-                    .replace("{current}", String.valueOf(current))
-                    .replace("{max}", String.valueOf(max));
-                actionBar.showTimed(p, msg, 60);
-            } else if (result == ChunkLoaderFeature.ClaimResult.AT_LIMIT) {
-                // Only notify if they hit the limit (don't spam for already claimed)
-                actionBar.showTimed(p, result.getMessage(), 40);
-            }
-        }
-    }
-
-    // ==================== UTILITY METHODS ====================
-
-    /**
-     * Find the lowest log block (stump) from a set of blocks.
-     */
-    private Block findStump(Set<Block> logs) {
-        Block best = null;
-        int bestY = Integer.MAX_VALUE;
-        
-        for (Block b : logs) {
-            // Only consider logs, not leaves
-            if (Materials.isLog(b.getType(), true)) {
-                if (b.getY() < bestY) {
-                    bestY = b.getY();
-                    best = b;
-                }
-            }
-        }
-        return best;
-    }
-
-    // ==================== CLEANUP ====================
 
     @EventHandler
     public void onQuit(PlayerQuitEvent e) {
@@ -374,5 +106,215 @@ public class ActivationListener implements Listener {
         actionBar.cleanup(p);
         work.stopLoop(p);
         states.reset(p);
+    }
+
+    // ==================== SNEAK & HOTBAR HANDLING (Tree Feller Indicator) ====================
+
+    @EventHandler
+    public void onSneak(PlayerToggleSneakEvent e) {
+        Player p = e.getPlayer();
+        updateTreeFellerIndicator(p, e.isSneaking(), p.getInventory().getItemInMainHand());
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onItemHeld(PlayerItemHeldEvent e) {
+        Player p = e.getPlayer();
+        if (!p.isSneaking() && !actionBar.hasPersistent(p)) {
+            return;
+        }
+        ItemStack newHand = p.getInventory().getItem(e.getNewSlot());
+        updateTreeFellerIndicator(p, p.isSneaking(), newHand);
+    }
+
+    private void updateTreeFellerIndicator(Player p, boolean sneaking, ItemStack hand) {
+        PluginConfig c = cfg();
+        boolean shouldShow = sneaking
+            && c.treeFellerEnabled()
+            && c.treeFellerShowIndicator()
+            && p.hasPermission(PERM_USE)
+            && p.hasPermission(PERM_TREEFELLER)
+            && Materials.isAxe(hand);
+
+        if (shouldShow) {
+            if (!actionBar.hasPersistent(p)) {
+                actionBar.showPersistent(p, c.treeFellerActiveMessage());
+            }
+        } else if (actionBar.hasPersistent(p)) {
+            actionBar.clearPersistent(p);
+        }
+    }
+
+    // ==================== BLOCK BREAK HANDLING ====================
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onBlockBreak(BlockBreakEvent e) {
+        Player p = e.getPlayer();
+        if (!p.hasPermission(PERM_USE)) {
+            return;
+        }
+
+        Block b = e.getBlock();
+        ItemStack hand = p.getInventory().getItemInMainHand();
+        PluginConfig c = cfg();
+
+        if (states.isActive(p)) {
+            if (c.treeFellerEnabled()
+                && p.hasPermission(PERM_TREEFELLER)
+                && p.isSneaking()
+                && Materials.isAxe(hand)
+                && tree.canTrigger(p, b)) {
+                handleTreeFeller(p, b, e, false);
+            }
+            return;
+        }
+
+        if (c.treeFellerEnabled()
+            && p.hasPermission(PERM_TREEFELLER)
+            && p.isSneaking()
+            && Materials.isAxe(hand)
+            && tree.canTrigger(p, b)) {
+            handleTreeFeller(p, b, e, true);
+            return;
+        }
+
+        if (c.veinMinerEnabled()
+            && p.hasPermission(PERM_VEINMINER)
+            && Materials.isPickaxe(hand)
+            && vein.canTrigger(p, b)) {
+            handleVeinMiner(p, b, e);
+            return;
+        }
+
+        if (c.autoFarmEnabled()
+            && p.hasPermission(PERM_AUTOFARM)
+            && Materials.isHoe(hand)
+            && farm.canTrigger(p, b)) {
+            if (p.isSneaking()
+                && c.chunkLoaderEnabled()
+                && c.chunkLoaderClaimOnFarm()
+                && p.hasPermission(PERM_CHUNKLOADER)) {
+                handleChunkClaim(p, b);
+            }
+            handleAutoFarm(p, b, e);
+        }
+    }
+
+    // ==================== FEATURE HANDLERS ====================
+
+    private void handleTreeFeller(Player p, Block origin, BlockBreakEvent e, boolean initSession) {
+        Set<Block> targets = tree.collectTargets(p, origin);
+        if (targets.isEmpty()) {
+            return;
+        }
+
+        e.setCancelled(true);
+
+        Block stump = findStump(targets);
+        Material logType = origin.getType();
+        Location stumpLocation = stump != null ? stump.getLocation() : origin.getLocation();
+
+        if (initSession) {
+            states.startTreeFeller(p, logType, stumpLocation);
+            states.set(p, PlayerState.ACTIVE);
+            actionBar.clearPersistent(p);
+        }
+
+        int logCount = queueTreeBlocks(p, targets);
+
+        // Queue sapling replant directly into the work queue so it is never dropped by stopLoop()
+        if (cfg().treeFellerReplant() && stump != null) {
+            Material sapling = TreeAssistFeature.saplingForLog(logType);
+            if (sapling != null) {
+                WorkItem plant = WorkItem.plantSapling(p, stump, sapling, 10);
+                plant.cooldownTicks = Math.max(5, logCount);
+                work.queue(p).add(plant);
+            }
+        }
+
+        work.ensureLoop(p);
+    }
+
+    private int queueTreeBlocks(Player p, Set<Block> targets) {
+        int idx = 0;
+        int logCount = 0;
+        for (Block tb : targets) {
+            if (Materials.isLeaf(tb.getType())) {
+                work.queue(p).add(WorkItem.breakLeaf(p, tb, idx));
+            } else {
+                work.queue(p).add(WorkItem.breakLog(p, tb, idx));
+                logCount++;
+            }
+            idx++;
+        }
+        return logCount;
+    }
+
+    private void handleVeinMiner(Player p, Block origin, BlockBreakEvent e) {
+        Set<Block> targets = vein.collectTargets(p, origin);
+        if (targets.size() <= 1) {
+            return;
+        }
+
+        e.setCancelled(true);
+
+        states.startVeinMine(p, origin.getLocation(), origin.getType());
+        states.set(p, PlayerState.ACTIVE);
+
+        int idx = 0;
+        for (Block ore : targets) {
+            work.queue(p).add(WorkItem.breakOre(p, ore, idx / 4));
+            idx++;
+        }
+
+        work.ensureLoop(p);
+    }
+
+    private void handleAutoFarm(Player p, Block origin, BlockBreakEvent e) {
+        Set<Block> targets = farm.collectTargets(p, origin);
+        if (targets.size() <= 1) {
+            return;
+        }
+
+        e.setCancelled(true);
+        states.set(p, PlayerState.ACTIVE);
+
+        for (Block crop : targets) {
+            work.queue(p).add(WorkItem.breakCrop(p, crop));
+        }
+
+        work.ensureLoop(p);
+    }
+
+    private void handleChunkClaim(Player p, Block origin) {
+        if (chunkLoader == null) return;
+
+        ChunkLoaderFeature.ClaimResult result = chunkLoader.claimChunk(p, origin.getChunk());
+        PluginConfig c = cfg();
+
+        if (c.chunkLoaderShowClaimMessage()) {
+            if (result.isSuccess()) {
+                int current = chunkLoader.getClaimedCount(p);
+                int max = chunkLoader.getMaxChunks();
+                String msg = c.chunkLoaderClaimMessage()
+                    .replace("{current}", String.valueOf(current))
+                    .replace("{max}", String.valueOf(max));
+                actionBar.showTimed(p, msg, 60);
+            } else if (result == ChunkLoaderFeature.ClaimResult.AT_LIMIT) {
+                actionBar.showTimed(p, result.getMessage(), 40);
+            }
+        }
+    }
+
+    private Block findStump(Set<Block> blocks) {
+        Block best = null;
+        int bestY = Integer.MAX_VALUE;
+
+        for (Block b : blocks) {
+            if (Materials.isLog(b.getType(), true) && b.getY() < bestY) {
+                bestY = b.getY();
+                best = b;
+            }
+        }
+        return best;
     }
 }
